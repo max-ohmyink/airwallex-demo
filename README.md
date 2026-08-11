@@ -1,172 +1,266 @@
-# Airwallex Embedded Checkout Demo (Next.js)
+# Airwallex Checkout Demo (Next.js)
 
-A minimal demo showing how to take card payments **directly on your own page**
-using Airwallex.js's **Card Element** (`@airwallex/components-sdk`) against
-the **sandbox** environment - with no redirect to any Airwallex-hosted page.
+Taking payments **on your own page** with Airwallex's Drop-in Element
+(`@airwallex/components-sdk`) - card, Apple Pay, Google Pay, Alipay CN,
+Alipay HK, FPS and WeChat Pay through one component.
 
-## Architecture
-
-```
-Browser (/checkout)                  Next.js server (API routes)          Airwallex API
-------------------                   ---------------------------          -------------
-Card Element (Airwallex.js)  --POST-->  /api/checkout/create-intent  --->  POST /authentication/login
-mounted inline in the page               (amount computed from a           POST /pa/payment_intents/create
-                                          server-side catalog, never
-                                          trusted from the client)
-
-cardElement.confirm()                                                      (3DS challenge, if any, renders
-  resolves in-page, no redirect                                            as an in-page overlay/iframe)
-
-               --POST-->  /api/checkout/verify        --->  GET /pa/payment_intents/{id}
-                            (re-fetches the *real* status
-                             from Airwallex before we ever
-                             tell the customer "success")
-```
-
-Key points:
-
-- The Airwallex **Client ID and API Key never reach the browser**. Every call
-  to Airwallex's REST API happens inside `app/api/**` and
-  `lib/airwallex/{auth,client}.ts`, which run only on the server.
-- The **charge amount is always computed server-side** from a fixed product
-  catalog (`lib/airwallex/cart.ts`). The client only ever sends product IDs +
-  quantities - never a price - so a tampered request can't change what gets
-  charged.
-- Confirmation goes through the Element instance: `cardElement.confirm({
-  intent_id, client_secret })`. `@airwallex/components-sdk` has **no
-  module-level `confirmPaymentIntent()` export** - that was the older
-  `airwallex-payment-elements` package. The equivalent here is either
-  `element.confirm()` or `payments.confirmPaymentIntent()` on the object
-  returned by `init()` (which requires passing `element` in the payload).
-- After the client-side `confirm()` call resolves, the client
-  does **not** treat that as proof of payment. It calls our own
-  `/api/checkout/verify`, which does a server-to-server **Retrieve
-  PaymentIntent** call to get the authoritative status before the UI shows
-  "success."
-- The Card Element is mounted into a single `<div id="airwallex-card-element">`
-  on `/checkout` and any 3D Secure challenge is handled by the SDK as an
-  in-page overlay - the browser never navigates away from `/checkout`.
-
-## Getting sandbox credentials
-
-1. Sign up / log in at the Airwallex sandbox dashboard.
-2. Make sure you're in your **Sandbox** account (not production).
-3. Go to **Developer -> API keys** and generate/copy your **Client ID** and
-   **API Key**.
-4. These map to `AIRWALLEX_CLIENT_ID` / `AIRWALLEX_API_KEY` below.
+Deep production material lives in [docs/PRODUCTION.md](docs/PRODUCTION.md).
 
 ## Setup
 
 ```bash
 npm install
-cp .env.local.example .env.local
-# then edit .env.local and fill in your sandbox Client ID / API Key
+cp .env.local.example .env.local   # then fill in your sandbox Client ID / API Key
 npm run dev
 ```
 
-Open http://localhost:3000/checkout.
+Open http://localhost:3000 - that's the shop. It shows a grey **DEMO** badge;
+production turns it into a red **LIVE** one.
+
+Credentials: Airwallex **sandbox** dashboard → **Developer → API keys**.
+
+```bash
+npm test        # cart / currency self-check, stdlib test runner, no framework
+npm run build   # type-checks Drop-in options against the real SDK types
+```
 
 ## Environment variables (`.env.local`)
 
+| Variable | Purpose |
+|---|---|
+| `AIRWALLEX_CLIENT_ID` / `AIRWALLEX_API_KEY` | Secrets. Server-only - **never** prefix with `NEXT_PUBLIC_`. |
+| `NEXT_PUBLIC_AIRWALLEX_ENV` | `demo` or `prod`. The only environment switch. |
+| `APPLE_PAY_DOMAIN_ASSOCIATION` | Apple Pay only - contents of the domain-association file. Blank otherwise. |
+
+`NEXT_PUBLIC_AIRWALLEX_ENV` is public on purpose: "sandbox or production" is not
+a secret, and the browser SDK's `init({ env })` needs it. One variable instead
+of two means the server and browser cannot disagree about which environment
+they're in. Any other value throws at startup rather than defaulting to sandbox.
+
+## Architecture
+
 ```
-AIRWALLEX_CLIENT_ID=your_sandbox_client_id
-AIRWALLEX_API_KEY=your_sandbox_api_key
-AIRWALLEX_ENV=demo
+Browser (/)                        Next.js API routes              Airwallex REST API
+-----------                        ------------------              ------------------
+Drop-in Element        --POST-->   /api/checkout/create-intent  --> POST /authentication/login
+mounted in the page                (amount from a server-side       POST /pa/payment_intents/create
+                                    catalog, never from the
+                                    client)
+
+element.on('success')  --POST-->   /api/checkout/verify         --> GET /pa/payment_intents/{id}
+                                   (the real status, polled          3DS renders as an in-page
+                                    while REQUIRES_CUSTOMER_          overlay; QR methods wait
+                                    ACTION / PENDING)                 on the shopper
+
+pagehide (before pay)  --beacon->  /api/checkout/cancel         --> POST /pa/payment_intents/{id}/cancel
 ```
 
-`AIRWALLEX_ENV=demo` is the sandbox environment. See "Going to production"
-below for what to change when you're ready to go live.
+Sandbox also has `/api/checkout/simulate`, which confirms an Alipay/WeChat
+payment in its redirect flow so you can click through it on a laptop.
 
-## Testing the flow
+## How it works
 
-The demo shop has 3 fake products. Add some to the cart, click **Proceed to
-payment**, then fill in the Card Element with one of Airwallex's official
-**sandbox test cards**.
-
-Taken from Airwallex's
-[Test card numbers](https://www.airwallex.com/docs/payments/test-and-go-live/test-card-numbers)
-page. **CVC and expiry can be anything** (expiry just has to be a future date).
-
-| Scenario | Card number | Amount | Expected result |
-|---|---|---|---|
-| Successful payment | `4035 5010 0000 0008` | Any (avoid `$8x.xx`) | `SUCCEEDED` |
-| 3DS challenge, then success | `4012 0003 0000 0088` | Any (avoid `$8x.xx`) | OTP prompt - enter `1234` - then `SUCCEEDED` |
-| 3DS frictionless success | `4012 0003 0000 0005` | Any (avoid `$8x.xx`) | `SUCCEEDED`, no challenge shown |
-| 3DS authentication failure | `4012 0003 0000 0013` | Any | Authentication fails, `FAILED` |
-| Decline - insufficient funds (code 51) | `5307 8373 6054 4518` | Exactly **80.51** | `FAILED` |
-| Decline - do not honor (code 05) | `2223 0000 1018 1375` | Exactly **80.05** | `FAILED` |
-| Decline - risk engine | `4646 4646 4646 4644` | Any | `FAILED` |
-
-> **Watch the cart total.** In sandbox, Airwallex treats amounts of the form
-> `$8x.xx` as **error triggers**. Two of this demo's cart combinations land in
-> that band - 1x Keyboard + 1x USB-C Hub = `$83.50`, and 2x Mouse + 2x USB-C
-> Hub = `$87.98`. If a success card fails unexpectedly, check the total first
-> and change a quantity to move out of `$80-89`.
-
-> **Note:** Airwallex can change these numbers over time. If a card stops
-> behaving as described, re-check the docs page linked above.
-
-To test each path:
-
-1. **Success** - enter `4035 5010 0000 0008`, any future expiry, any CVC,
-   click **Pay**. You should see a green "Payment successful! Verified
-   status: SUCCEEDED" banner. That status came from our server calling
-   Retrieve PaymentIntent, not from the browser alone.
-2. **Decline** - set the cart total to exactly `80.51` and use
-   `5307 8373 6054 4518` (or use `4646 4646 4646 4644` at any amount, which
-   the risk engine declines). You should see a red failure banner with the
-   verified `FAILED` status.
-3. **3D Secure** - enter `4012 0003 0000 0088`, click **Pay**. An
-   authentication challenge should appear as an overlay/iframe on top of the
-   same page (no new tab, no redirect). Enter OTP `1234`. Completing it
-   returns you to `/checkout` with the verified result.
+- **Secrets never reach the browser.** Every Airwallex REST call happens in
+  `app/api/**` through `lib/airwallex/{auth,client}.ts`, which run server-side
+  only. The client sees an intent id and a client secret, nothing more.
+- **The amount is always computed server-side** from a fixed catalog
+  ([lib/airwallex/cart.ts](lib/airwallex/cart.ts)). The client sends product IDs
+  and quantities, never a price. It does pick the **currency** - that decides
+  which methods are offered - so that is checked against an allow-list.
+- **One Drop-in Element covers every method.** Card fields inline with a 3DS
+  overlay, wallets as their own buttons, Alipay/FPS/WeChat as a QR. The SDK
+  hides anything the intent's currency doesn't support.
+- **Drop-in reports through events** (`success` / `error` / `cancel`), not a
+  single `confirm()` promise - each method finishes differently.
+- **`success` is not proof of payment.** The client calls `/api/checkout/verify`,
+  a server-to-server retrieve, and only then shows success. QR methods stay
+  pending for a while, so verify is polled rather than read once.
+- **Leaving before pressing pay cancels the intent**, so nothing is left in
+  `CREATED`. After pay is pressed it is left alone - cancelling a live QR is
+  what makes AlipayHK answer "system abnormal".
 
 ## Project structure
 
 ```
 app/
-  page.tsx                          Landing page -> link to /checkout
-  checkout/page.tsx                 Cart + embedded Card Element (client component)
+  page.tsx                              The shop: cart + Drop-in (client component)
+  page.module.css                       Its styles
   api/checkout/create-intent/route.ts   Creates the PaymentIntent server-side
-  api/checkout/verify/route.ts          Re-fetches the real PaymentIntent status
+  api/checkout/verify/route.ts          Re-fetches the real status
+  api/checkout/cancel/route.ts          Cancels an abandoned intent
+  api/checkout/simulate/route.ts        SANDBOX ONLY - redirect flow for Alipay/WeChat
+  api/apple-pay-domain/route.ts         Serves the Apple Pay domain-association file
 lib/airwallex/
-  config.ts                         Sandbox vs. production API base URL
-  auth.ts                           Login + in-memory access token cache
-  client.ts                         Authenticated fetch wrapper for the Airwallex API
-  cart.ts                           Server-side product catalog + total calculation
-  types.ts                          Shared TypeScript types
+  config.ts                             The one env switch: API base, SDK env, IS_LIVE
+  auth.ts                               Login + in-memory token cache
+  client.ts                             Authenticated fetch wrapper
+  cart.ts                               Catalog, currency allow-list, totals
+  cart.test.ts                          Self-check for the money path
+  types.ts                              Shared types
+next.config.mjs                         Rewrite for /.well-known/apple-developer-...
 ```
 
-## Going to production
+## Payment methods and currencies
 
-When you're ready to move off sandbox:
+Drop-in shows a method only if it supports the intent's currency **and** it is
+activated on your account. A missing method is almost always one of those two.
 
-1. In `.env.local` (or your hosting provider's env config), set
-   `AIRWALLEX_ENV=prod` and replace `AIRWALLEX_CLIENT_ID` /
-   `AIRWALLEX_API_KEY` with your **production** credentials.
-   - `lib/airwallex/config.ts` already switches the API base URL between
-     `api-demo.airwallex.com` and `api.airwallex.com` based on this variable.
-2. In `app/checkout/page.tsx`, change `init({ env: 'demo' })` to
-   `init({ env: 'prod' })` (both spots are marked with a `TODO(production)`
-   comment). Consider driving this from a `NEXT_PUBLIC_AIRWALLEX_ENV` env var
-   since it isn't secret.
-3. The access token cache in `lib/airwallex/auth.ts` is in-memory and only
-   safe for a single server instance. If you deploy multiple instances,
-   replace it with a shared cache (e.g. Redis) so they don't all hit the
-   login endpoint independently.
-4. This demo does not implement Airwallex webhooks. For production, add a
-   webhook endpoint that verifies Airwallex's signature and treats it as the
-   final source of truth for order fulfillment, in addition to (or instead
-   of) the synchronous verify call used here.
-5. Add idempotency handling around retried checkout submissions if your UI
-   allows the user to click "Pay" more than once.
+| Method | Currencies here | To test in sandbox | Desktop flow |
+|---|---|---|---|
+| Card | USD, HKD, CNY | Test card numbers below | Inline fields, 3DS overlay |
+| Apple Pay | USD, HKD, CNY | Safari + HTTPS + registered domain | Inline sheet |
+| Google Pay | USD, HKD, CNY | Chrome + allowlisted Google account | Inline sheet |
+| Alipay CN | USD, HKD, CNY | Sandbox panel - no account needed | QR code |
+| Alipay HK | HKD | Sandbox panel - no account needed | QR code |
+| WeChat Pay | USD, HKD, CNY | Sandbox panel - no account needed | QR code |
+| FPS | HKD, CNY | Must be enabled by Airwallex first | QR only |
 
-## Security notes already built in
+Check what your own account has, rather than guessing:
 
-- `client_secret` is never logged to the console (dev or prod).
-- Client ID / API Key are read only from `process.env` in server-only files
-  and are never prefixed with `NEXT_PUBLIC_`.
-- The client never dictates the amount charged - it's always recomputed
-  server-side in `create-intent` from `lib/airwallex/cart.ts`.
-- The client's own read of the payment result is never trusted; final status
-  always comes from the server's `verify` call.
+```bash
+curl -s -X POST https://api-demo.airwallex.com/api/v1/authentication/login \
+  -H "x-client-id: $AIRWALLEX_CLIENT_ID" -H "x-api-key: $AIRWALLEX_API_KEY"
+
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "https://api-demo.airwallex.com/api/v1/pa/config/payment_method_types?transaction_currency=HKD&transaction_mode=oneoff&active=true&page_size=100"
+```
+
+---
+
+# Testing in sandbox
+
+Add products, pick a currency, click **Proceed to payment**.
+
+## Cards
+
+CVC and expiry can be anything (expiry just has to be in the future). Full list:
+[Airwallex test card numbers](https://www.airwallex.com/docs/payments/test-and-go-live/test-card-numbers).
+
+| Scenario | Card number | Result |
+|---|---|---|
+| Success (Visa) | `4035 5010 0000 0008` | `SUCCEEDED` |
+| Success (Mastercard) | `5354 5631 3425 7854` | `SUCCEEDED` |
+| 3DS challenge | `4012 0003 0000 0088` | OTP prompt - enter `1234` - then `SUCCEEDED` |
+| 3DS failure | `4012 0003 0000 0013` | `FAILED` |
+| Decline, any amount | `4646 4646 4646 4644` | `FAILED` |
+
+The green banner's status comes from our server calling Retrieve
+PaymentIntent, not from the browser.
+
+> Sandbox treats amounts of the form `8x.xx` as **error triggers**. Token prices
+> cap the cart at `1.20` so it can't happen here, but with realistic prices a
+> success card failing for no reason is usually a total that drifted into 80-89.
+> The amount-specific decline codes are in
+> [docs/PRODUCTION.md](docs/PRODUCTION.md#amount-triggered-declines).
+
+## Alipay CN / Alipay HK / WeChat Pay
+
+**No Alipay or WeChat account needed, and you don't have to be in CN/HK.** Both
+providers run a sandbox wallet simulator - a web page where you tap "Pay".
+
+Drop-in's desktop flow is a QR code, which needs a phone. The dashed **"Sandbox:
+pay without an Alipay / WeChat account"** panel runs the same payment in its
+redirect flow instead:
+
+1. Pick a currency (HKD covers all three; Alipay HK is HKD-only).
+2. **Proceed to payment**, wait for Drop-in.
+3. Click **Alipay CN**, **Alipay HK** or **WeChat Pay** in the panel.
+4. Tap Pay in the simulator, come back, and the page resumes polling.
+
+To scan the QR with a phone instead, use the **camera**, not the Alipay app -
+the app talks to production and can't see a sandbox order.
+
+## FPS
+
+QR-only, no redirect flow, so the sandbox panel can't drive it. On a fresh
+account clicking **FPS** returns `The payment method is not enabled
+(payment_method_not_allowed)` - you have to request it from Airwallex, there's
+no self-serve toggle. Once enabled (HKD/CNY) it renders as a QR that a shopper
+scans in a Hong Kong banking app.
+
+## Google Pay
+
+Works on plain `http://localhost` in Chrome - no tunnel.
+
+Join the [Google Pay test-card allowlist](https://groups.google.com/g/googlepay-test-mode-stub-data)
+first (free, automatic) and Google's fake cards appear in the sheet. Skipping it
+charges nothing either - in demo mode Airwallex substitutes a test card
+server-side - but real cards in the sheet make for a nervier test.
+
+## Apple Pay
+
+The fiddly one. **Will not render on `http://localhost`** - it needs HTTPS on a
+hostname registered with Airwallex. Safari and a card in Wallet are required;
+there is no way around an Apple device.
+
+```bash
+cloudflared tunnel --url http://localhost:3000    # or: ngrok http 3000
+```
+
+1. Register that hostname (no scheme, no trailing slash) in the dashboard:
+   **Payments → Payment methods → Apple Pay → Register domain**.
+2. Paste the domain-association file it gives you into `.env.local` as
+   `APPLE_PAY_DOMAIN_ASSOCIATION=...` and restart.
+3. Verify before touching Safari - this is where most failures are:
+   ```bash
+   curl -i https://<host>/.well-known/apple-developer-merchantid-domain-association
+   ```
+   Must be **200** with the raw body. A `404` means the env var is unset; a
+   `301`/`302` fails Apple's check silently.
+4. Open the tunnel URL in Safari and pay. In demo mode Airwallex substitutes a
+   test card server-side, so a real card in Wallet is never charged.
+
+Free tunnel hostnames rotate on every `cloudflared` restart and each new one has
+to be registered again - that's the error you'll hit most. Production setup is
+separate and documented in
+[docs/PRODUCTION.md](docs/PRODUCTION.md#apple-pay-on-production).
+
+---
+
+# Going live
+
+## 1. Flip the config - no code changes
+
+```diff
+- NEXT_PUBLIC_AIRWALLEX_ENV=demo
+- AIRWALLEX_CLIENT_ID=<sandbox client id>
+- AIRWALLEX_API_KEY=<sandbox api key>
++ NEXT_PUBLIC_AIRWALLEX_ENV=prod
++ AIRWALLEX_CLIENT_ID=<production client id>
++ AIRWALLEX_API_KEY=<production api key>
++ APPLE_PAY_DOMAIN_ASSOCIATION=<production domain-association file>
+```
+
+The API host, the SDK's `env`, the simulate route's 403 and the UI badge all
+follow from that one variable.
+
+> **Rebuild, not restart.** `NEXT_PUBLIC_*` is inlined at build time. Vercel,
+> Netlify and a Docker build do this for you; locally you need `rm -rf .next`,
+> or the page keeps saying `DEMO`.
+
+Then confirm: `/` shows the red **LIVE** badge, the sandbox panel is gone, and
+`POST /api/checkout/simulate` returns 403.
+
+## 2. Dashboard work, per method
+
+Each method is activated separately on the production account and several need
+underwriting with a lead time. A method missing from Drop-in in production is
+almost always this, or the wrong currency. Apple Pay needs its production
+domain registered - sandbox registrations do not carry over. Google Pay needs
+the live merchant configuration; demo runs Google's TEST environment.
+
+## 3. Known gaps - deliberate, not oversights
+
+1. **Webhooks stop being optional.** A shopper can pay a QR after closing the
+   tab and the polling here will miss it. Verify Airwallex's signature and treat
+   the webhook as the source of truth for fulfilment.
+2. **Delete `app/api/checkout/simulate/`.** It's env-guarded, but the safest
+   sandbox-only route is one that isn't deployed.
+3. **The token cache is in-memory** and only safe for a single instance.
+4. **Add idempotency** if your UI lets the shopper press pay twice.
+5. **Real per-currency pricing.** The catalog charges the same number in USD,
+   HKD and CNY.
+
+Then read [docs/PRODUCTION.md](docs/PRODUCTION.md) before charging anything -
+production means real money on real cards, and sandbox test cards are declined
+there.

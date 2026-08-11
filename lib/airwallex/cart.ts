@@ -1,41 +1,51 @@
 import type { CartItemInput } from "./types";
 
-// Demo catalog. In a real store this would come from a database.
-// Prices are decimal amounts in the given currency (Airwallex expects a
-// decimal amount, e.g. 12.50, not an integer cent count).
+// Token prices so a live test costs cents. Raise to realistic numbers when the
+// demo needs to look like a real shop. Decimal amounts, not integer cents -
+// that is what Airwallex expects.
 export const PRODUCT_CATALOG = [
-  { id: "sku-001", name: "Wireless Mouse", price: 19.99 },
-  { id: "sku-002", name: "Mechanical Keyboard", price: 59.99 },
-  { id: "sku-003", name: "USB-C Hub", price: 24.99 },
+  { id: "sku-001", name: "Wireless Mouse", price: 0.01 },
+  { id: "sku-002", name: "Mechanical Keyboard", price: 0.02 },
+  { id: "sku-003", name: "USB-C Hub", price: 0.03 },
 ] as const;
 
-export const CURRENCY = "USD";
+// Currency decides which methods Airwallex offers: FPS is HKD/CNY, Alipay HK is
+// HKD, Alipay CN is CNY, WeChat Pay is CNY/HKD. Card and wallets take all three.
+export const SUPPORTED_CURRENCIES = ["USD", "HKD", "CNY"] as const;
+export type SupportedCurrency = (typeof SUPPORTED_CURRENCIES)[number];
 
-export interface LineItem {
-  productId: string;
-  name: string;
-  unitPrice: number;
-  quantity: number;
-  lineTotal: number;
-}
+/** HKD gives the widest payment-method coverage. */
+export const DEFAULT_CURRENCY: SupportedCurrency = "HKD";
 
-export interface OrderTotal {
-  amount: number;
-  currency: string;
-  lineItems: LineItem[];
-}
+/** Two-letter country for the Apple Pay / Google Pay request options. */
+export const COUNTRY_BY_CURRENCY: Record<SupportedCurrency, string> = {
+  USD: "US",
+  HKD: "HK",
+  CNY: "HK",
+};
 
 /**
- * Recomputes the order total from the server-side catalog. The client only
- * sends product IDs + quantities - any price/amount it sends is ignored, so
- * a tampered client request can never change what gets charged.
+ * Recomputes the total from the server-side catalog. The client sends only
+ * product IDs and quantities, so it can never change what gets charged. The
+ * currency does come from the client - it picks the methods on offer - so it
+ * is checked against the allow-list here.
+ *
+ * ponytail: the same number is charged in every currency. Add real FX or a
+ * per-currency price list if this ever sells anything.
  */
-export function calculateOrderTotal(items: CartItemInput[]): OrderTotal {
+export function calculateOrderTotal(
+  items: CartItemInput[],
+  currency: string = DEFAULT_CURRENCY
+): { amount: number; currency: SupportedCurrency } {
+  if (!(SUPPORTED_CURRENCIES as readonly string[]).includes(currency)) {
+    throw new Error(`Unsupported currency: ${currency}`);
+  }
+
   if (!Array.isArray(items) || items.length === 0) {
     throw new Error("Cart is empty");
   }
 
-  const lineItems: LineItem[] = items.map(({ productId, quantity }) => {
+  const total = items.reduce((sum, { productId, quantity }) => {
     const product = PRODUCT_CATALOG.find((p) => p.id === productId);
     if (!product) {
       throw new Error(`Unknown product: ${productId}`);
@@ -43,18 +53,13 @@ export function calculateOrderTotal(items: CartItemInput[]): OrderTotal {
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 20) {
       throw new Error(`Invalid quantity for ${productId}`);
     }
-    const lineTotal = Math.round(product.price * quantity * 100) / 100;
-    return {
-      productId: product.id,
-      name: product.name,
-      unitPrice: product.price,
-      quantity,
-      lineTotal,
-    };
-  });
+    // Round per line and again at the end: float multiplication drifts
+    // (0.03 * 7 is 0.21000000000000002) and Airwallex rejects the drift.
+    return sum + Math.round(product.price * quantity * 100) / 100;
+  }, 0);
 
-  const amount =
-    Math.round(lineItems.reduce((sum, item) => sum + item.lineTotal, 0) * 100) / 100;
-
-  return { amount, currency: CURRENCY, lineItems };
+  return {
+    amount: Math.round(total * 100) / 100,
+    currency: currency as SupportedCurrency,
+  };
 }

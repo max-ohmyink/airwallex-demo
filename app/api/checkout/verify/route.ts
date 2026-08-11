@@ -2,18 +2,20 @@ import { NextRequest, NextResponse } from "next/server";
 import { airwallexFetch } from "@/lib/airwallex/client";
 import type { PaymentIntentResponse } from "@/lib/airwallex/types";
 
+/**
+ * Server-to-server retrieve: the authoritative status. The client's own
+ * confirm() result is never trusted - we only say "success" after this.
+ */
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as { intent_id?: string };
-    const intentId = body.intent_id;
+    const { intent_id: intentId } = (await request.json()) as {
+      intent_id?: string;
+    };
 
     if (!intentId) {
       return NextResponse.json({ error: "Missing intent_id" }, { status: 400 });
     }
 
-    // Server-to-server retrieve: this is the authoritative status. The
-    // result of client-side confirm() is never trusted directly - we only
-    // ever tell the customer "success" after this call confirms it.
     const intent = await airwallexFetch<PaymentIntentResponse>(
       `/api/v1/pa/payment_intents/${intentId}`
     );

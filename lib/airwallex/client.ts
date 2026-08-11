@@ -27,11 +27,26 @@ export async function airwallexFetch<T>(
 
   if (!response.ok) {
     const errorBody = await response.text();
-    // Safe to log server-side: this never includes our own secrets, and
-    // running only on the server means it never reaches the browser console.
+    // Server-side only, and never contains our own secrets.
     console.error(`Airwallex API error [${response.status}] ${path}:`, errorBody);
-    throw new Error(`Airwallex API request failed: ${response.status}`);
+
+    // Airwallex's own `message` is usually the whole answer - "The payment
+    // method is not enabled" tells you where to go, a bare 400 does not.
+    let detail = "";
+    try {
+      const parsed = JSON.parse(errorBody) as { code?: string; message?: string };
+      if (parsed.message) {
+        detail = ` - ${parsed.message}${parsed.code ? ` (${parsed.code})` : ""}`;
+      }
+    } catch {
+      // Non-JSON body; the status alone will have to do.
+    }
+
+    throw new Error(`Airwallex API request failed: ${response.status}${detail}`);
   }
 
-  return response.json() as Promise<T>;
+  // Some endpoints answer 200 with an empty body, and response.json() throws
+  // on empty input.
+  const text = await response.text();
+  return (text ? JSON.parse(text) : undefined) as T;
 }

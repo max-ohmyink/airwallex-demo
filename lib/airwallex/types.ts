@@ -1,6 +1,6 @@
 export interface LoginResponse {
   token: string;
-  expires_at: string; // ISO datetime string
+  expires_at: string;
 }
 
 export interface PaymentIntentResponse {
@@ -8,18 +8,20 @@ export interface PaymentIntentResponse {
   client_secret: string;
   amount: number;
   currency: string;
-  status: PaymentIntentStatus;
-  merchant_order_id: string;
+  // Not a union on purpose: Airwallex adds statuses (CREATED, EXPIRED) that a
+  // hand-written list silently gets wrong. Nothing here switches on it.
+  status: string;
+  /**
+   * Present while the shopper still has to scan a QR or finish a redirect.
+   * Shape varies per payment method, hence the index signature.
+   */
+  next_action?: {
+    type?: string;
+    url?: string;
+    method?: string;
+    [key: string]: unknown;
+  };
 }
-
-export type PaymentIntentStatus =
-  | "REQUIRES_PAYMENT_METHOD"
-  | "REQUIRES_CUSTOMER_ACTION"
-  | "REQUIRES_CAPTURE"
-  | "PENDING"
-  | "SUCCEEDED"
-  | "FAILED"
-  | "CANCELLED";
 
 export interface CartItemInput {
   productId: string;
